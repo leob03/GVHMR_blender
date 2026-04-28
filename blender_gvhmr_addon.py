@@ -10,6 +10,7 @@ bl_info = {
 
 import math
 import os
+import json
 from pathlib import Path
 
 import bpy
@@ -30,6 +31,56 @@ def _is_file(path):
 
 def _abspath(path):
     return bpy.path.abspath(path) if path else ""
+
+
+def _manifest_path_from_bundle(path):
+    if not path:
+        return ""
+    abs_path = Path(_abspath(path))
+    return str(abs_path / "manifest.json")
+
+
+def _resolve_manifest_file(bundle_dir, value):
+    if not value:
+        return ""
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return str(path)
+    return str((bundle_dir / value).resolve())
+
+
+def load_bundle_settings(settings):
+    manifest_path = _manifest_path_from_bundle(settings.bundle_path)
+    if not manifest_path or not os.path.isfile(manifest_path):
+        raise FileNotFoundError(f"GVHMR manifest not found: {manifest_path or settings.bundle_path}")
+
+    bundle_dir = Path(manifest_path).parent
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+
+    files = manifest.get("files", {})
+    scene = manifest.get("scene", {})
+
+    settings.bundle_path = str(bundle_dir)
+
+    settings.npz_path = _resolve_manifest_file(bundle_dir, files.get("npz", ""))
+    settings.camera_npz_path = _resolve_manifest_file(bundle_dir, files.get("camera_npz", ""))
+    settings.smpc_bin_path = _resolve_manifest_file(bundle_dir, files.get("smpc_bin", ""))
+    settings.fbx_path = _resolve_manifest_file(bundle_dir, files.get("fbx", ""))
+    settings.glb_path = _resolve_manifest_file(bundle_dir, files.get("glb", ""))
+    settings.bvh_path = _resolve_manifest_file(bundle_dir, files.get("bvh", ""))
+    settings.smplx_model_path = _resolve_manifest_file(bundle_dir, files.get("smplx_model", ""))
+
+    if scene.get("fps"):
+        settings.fps = int(scene["fps"])
+    if scene.get("sensor_width_mm"):
+        settings.sensor_width_mm = float(scene["sensor_width_mm"])
+    if "flip_camera_y" in scene:
+        settings.flip_camera_y = bool(scene["flip_camera_y"])
+    if scene.get("camera_name"):
+        settings.camera_name = str(scene["camera_name"])
+
+    return manifest_path
 
 
 def _load_camera_from_smpc_bin(bin_path):
@@ -186,6 +237,9 @@ def _clear_scene():
 
 def import_gvhmr_scene(settings):
     _print_header("GVHMR Import")
+
+    if settings.bundle_path:
+        load_bundle_settings(settings)
 
     if settings.clear_scene:
         _clear_scene()
@@ -515,6 +569,7 @@ def export_maya_scene(settings):
 
 
 class GVHMRAddonSettings(PropertyGroup):
+    bundle_path: StringProperty(name="Bundle Folder", subtype="DIR_PATH")
     npz_path: StringProperty(name="SMPL NPZ", subtype="FILE_PATH")
     camera_npz_path: StringProperty(name="Camera NPZ", subtype="FILE_PATH")
     smpc_bin_path: StringProperty(name="SMPC Bin", subtype="FILE_PATH")
@@ -534,6 +589,22 @@ class GVHMRAddonSettings(PropertyGroup):
     clear_scene: BoolProperty(name="Clear Scene Before Import", default=False)
     export_fbx: BoolProperty(name="Export FBX", default=True)
     export_alembic: BoolProperty(name="Export Alembic", default=True)
+    show_advanced: BoolProperty(name="Manual Overrides", default=False)
+
+
+class GVHMR_OT_load_bundle(Operator):
+    bl_idname = "gvhmr.load_bundle"
+    bl_label = "Load Bundle"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        try:
+            manifest_path = load_bundle_settings(context.scene.gvhmr_addon)
+            self.report({"INFO"}, f"Loaded GVHMR bundle: {manifest_path}")
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
 
 
 class GVHMR_OT_import_scene(Operator):
@@ -593,30 +664,41 @@ class GVHMR_PT_scene_panel(Panel):
         layout = self.layout
         settings = context.scene.gvhmr_addon
 
-        body_box = layout.box()
-        body_box.label(text="ComfyUI Outputs")
-        body_box.prop(settings, "npz_path")
-        body_box.prop(settings, "camera_npz_path")
-        body_box.prop(settings, "smpc_bin_path")
-        body_box.prop(settings, "fbx_path")
-        body_box.prop(settings, "glb_path")
-        body_box.prop(settings, "bvh_path")
+        bundle_box = layout.box()
+        bundle_box.label(text="ComfyUI Bundle")
+        bundle_box.prop(settings, "bundle_path")
+        bundle_box.operator("gvhmr.load_bundle", icon="FILE_REFRESH")
 
-        scene_box = layout.box()
-        scene_box.label(text="Scene")
-        scene_box.prop(settings, "fps")
-        row = scene_box.row(align=True)
-        row.prop(settings, "resolution_x")
-        row.prop(settings, "resolution_y")
-        scene_box.prop(settings, "sensor_width_mm")
-        scene_box.prop(settings, "camera_name")
-        scene_box.prop(settings, "flip_camera_y")
-        scene_box.prop(settings, "clear_scene")
+        layout.operator("gvhmr.import_scene", icon="IMPORT")
 
-        bvh_box = layout.box()
-        bvh_box.label(text="BVH Alignment")
-        bvh_box.prop(settings, "smplx_model_path")
-        bvh_box.prop(settings, "bvh_z_offset")
+        settings_box = layout.box()
+        settings_box.prop(settings, "show_advanced", toggle=True)
+
+        if settings.show_advanced:
+            body_box = settings_box.box()
+            body_box.label(text="Resolved Paths")
+            body_box.prop(settings, "npz_path")
+            body_box.prop(settings, "camera_npz_path")
+            body_box.prop(settings, "smpc_bin_path")
+            body_box.prop(settings, "fbx_path")
+            body_box.prop(settings, "glb_path")
+            body_box.prop(settings, "bvh_path")
+
+            scene_box = settings_box.box()
+            scene_box.label(text="Scene")
+            scene_box.prop(settings, "fps")
+            row = scene_box.row(align=True)
+            row.prop(settings, "resolution_x")
+            row.prop(settings, "resolution_y")
+            scene_box.prop(settings, "sensor_width_mm")
+            scene_box.prop(settings, "camera_name")
+            scene_box.prop(settings, "flip_camera_y")
+            scene_box.prop(settings, "clear_scene")
+
+            bvh_box = settings_box.box()
+            bvh_box.label(text="BVH Alignment")
+            bvh_box.prop(settings, "smplx_model_path")
+            bvh_box.prop(settings, "bvh_z_offset")
 
         export_box = layout.box()
         export_box.label(text="Maya Export")
@@ -626,13 +708,13 @@ class GVHMR_PT_scene_panel(Panel):
         row.prop(settings, "export_fbx")
         row.prop(settings, "export_alembic")
 
-        layout.operator("gvhmr.import_scene", icon="IMPORT")
         layout.operator("gvhmr.export_maya", icon="EXPORT")
         layout.operator("gvhmr.import_and_export", icon="PLAY")
 
 
 classes = (
     GVHMRAddonSettings,
+    GVHMR_OT_load_bundle,
     GVHMR_OT_import_scene,
     GVHMR_OT_export_maya,
     GVHMR_OT_import_and_export,

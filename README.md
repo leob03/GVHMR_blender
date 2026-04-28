@@ -13,7 +13,11 @@ Blender scene and exporting a Maya-friendly FBX or Alembic.
 
 ## Inputs
 
-The add-on can consume the files produced by ComfyUI-MotionCapture:
+The easiest workflow is to use the `GVHMR Bundle for Blender` node in
+ComfyUI-MotionCapture, then select the generated bundle folder in this add-on.
+
+The add-on can also consume the files produced by ComfyUI-MotionCapture
+manually:
 
 - SMPL `.npz`
 - camera trajectory `.npz`
@@ -26,6 +30,8 @@ SMPC camera data takes priority over camera NPZ data when both are provided.
 
 ## Actions
 
+- `Load Bundle`: reads `manifest.json` from the selected bundle folder and
+  fills the manual override paths for you.
 - `Import GVHMR Scene`: imports the body, creates the animated camera, and sets
   frame range, FPS, resolution, and focal length keys.
 - `Export Maya FBX/ABC`: exports visible cameras, armatures, and meshes to a
